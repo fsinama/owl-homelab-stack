@@ -1,0 +1,4 @@
+# Copy to dozzle.caddy when the monitoring profile is enabled.
+{$TS_FQDN}:8444 {
+	reverse_proxy dozzle:8080
+}

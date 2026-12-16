@@ -1,0 +1,15 @@
+{
+  "name": "owl-homelab-stack",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Production-ready Docker and Tailscale templates with reverse proxy, lightweight monitoring, and automated backups.",
+  "license": "MIT",
+  "author": "Florian Sinama",
+  "repository": { "type": "git", "url": "git+https://github.com/fsinama/owl-homelab-stack.git" },
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\""
+  },
+  "devDependencies": { "yaml": "^2.9.1" }
+}
