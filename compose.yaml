@@ -1,0 +1,175 @@
+# owl-homelab-stack: private services reachable only over your tailnet.
+#
+#   docker compose up -d                                         core (Tailscale + reverse proxy)
+#   docker compose --profile monitoring up -d                    + Uptime Kuma and Dozzle
+#   docker compose --profile monitoring --profile backup up -d   + nightly volume backups
+#
+# No port is published on the host: the reverse proxy listens inside the
+# Tailscale network namespace, so nothing is reachable from the LAN or the
+# internet.
+
+name: homelab
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  tailscale:
+    <<: *defaults
+    image: tailscale/tailscale:v1.106.6
+    hostname: ${TS_HOSTNAME}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_HOSTNAME: ${TS_HOSTNAME}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_USERSPACE: "false"
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - tailscale-socket:/var/run/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # NET_ADMIN is required to create the tailscale0 interface.
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - proxy
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9002/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  caddy:
+    <<: *defaults
+    image: caddy:2.11.9-alpine
+    # Shares the Tailscale network namespace: Caddy answers on the tailnet
+    # address and resolves the other services through the proxy network.
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+    environment:
+      TS_FQDN: ${TS_HOSTNAME}.${TS_TAILNET}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/sites:/etc/caddy/sites:ro
+      - caddy-data:/data
+      - caddy-config:/config
+      # Caddy asks the local Tailscale daemon for the *.ts.net certificate.
+      - tailscale-socket:/var/run/tailscale
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  uptime-kuma:
+    <<: *defaults
+    profiles: [monitoring]
+    image: louislam/uptime-kuma:2.5.13
+    volumes:
+      - uptime-kuma-data:/app/data
+    networks:
+      - proxy
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "extra/healthcheck"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 180s
+
+  # Read-only view of the Docker API for Dozzle. The socket itself is never
+  # mounted into a service that is reachable through the proxy.
+  socket-proxy:
+    <<: *defaults
+    profiles: [monitoring]
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      EVENTS: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-api
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  dozzle:
+    <<: *defaults
+    profiles: [monitoring]
+    image: amir20/dozzle:v11.6.3
+    depends_on:
+      socket-proxy:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: tcp://socket-proxy:2375
+      DOZZLE_NO_ANALYTICS: "true"
+    networks:
+      - proxy
+      - docker-api
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "/dozzle", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  backup:
+    <<: *defaults
+    profiles: [backup]
+    image: offen/docker-volume-backup:v2.51.0
+    environment:
+      BACKUP_CRON_EXPRESSION: ${BACKUP_CRON:-15 3 * * *}
+      BACKUP_FILENAME: homelab-%Y-%m-%dT%H-%M-%S.tar.gz
+      BACKUP_PRUNING_PREFIX: homelab-
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      GPG_PASSPHRASE: ${BACKUP_GPG_PASSPHRASE:-}
+      AWS_S3_BUCKET_NAME: ${BACKUP_S3_BUCKET:-}
+      AWS_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      AWS_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - tailscale-state:/backup/tailscale-state:ro
+      - caddy-data:/backup/caddy-data:ro
+      - uptime-kuma-data:/backup/uptime-kuma-data:ro
+      - ${BACKUP_DIR:-./backups}:/archive
+    network_mode: bridge
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pgrep", "-f", "backup"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+networks:
+  proxy:
+  docker-api:
+    internal: true
+
+volumes:
+  tailscale-state:
+  tailscale-socket:
+  caddy-data:
+  caddy-config:
+  uptime-kuma-data:

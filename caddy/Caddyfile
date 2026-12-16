@@ -1,0 +1,13 @@
+# Reverse proxy for the tailnet. Certificates for {$TS_FQDN} come from the
+# local Tailscale daemon; enable HTTPS certificates in the Tailscale admin
+# console (DNS page) before the first start.
+{
+	admin 127.0.0.1:2019
+}
+
+{$TS_FQDN} {
+	respond "owl-homelab-stack is running" 200
+}
+
+# One file per service. Files named *.caddy.example are ignored.
+import sites/*.caddy
